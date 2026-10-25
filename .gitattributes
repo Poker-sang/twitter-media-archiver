@@ -1,0 +1,2 @@
+# Upstream artifacts are hash-verified; preserve their original bytes on checkout.
+vendor/** -text

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+config.yaml
+*.draft.yaml
+runtime/
+*.part
+*.resume.tmp
+.env
+.env.*
+!.env.example
+work/
+vendor-backups/

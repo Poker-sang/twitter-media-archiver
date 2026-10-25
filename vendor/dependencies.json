@@ -1,0 +1,52 @@
+[
+  {
+    "url": "https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js",
+    "file": "deps/0.js",
+    "sha256": "9cfdb93f38afcf2d076abecd66d32bfd3383cdf1967654ebc26a26605daf4173"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/dexie@4.0.11/dist/dexie.min.js",
+    "file": "deps/1.js",
+    "sha256": "7a87c641797015e178fa150f9c9971a0308bece225ee6edd5dd4d7b7582e6e27"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/dexie-export-import@4.1.4/dist/dexie-export-import.js",
+    "file": "deps/2.js",
+    "sha256": "3761017bd67da9f75af410875adf664c5c38a5ef90c78d9b5c43b1708ac72b73"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/file-saver-es@2.0.5/dist/FileSaver.min.js",
+    "file": "deps/3.js",
+    "sha256": "85aa1936cf259f10016c78ecbf1e3a66f185445939c245b5e9041b8d675161d1"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/i18next@24.2.3/i18next.min.js",
+    "file": "deps/4.js",
+    "sha256": "db747e0fdebaa5195d9e508092f373ac5a8c133e83a1485b1cbed471c8bbf582"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/preact@10.26.4/dist/preact.min.js",
+    "file": "deps/5.js",
+    "sha256": "8132924a2abd41ede5ec68570be1ec0a0cb53e2a71438f7111162f3c659754d6"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/preact@10.26.4/hooks/dist/hooks.umd.js",
+    "file": "deps/6.js",
+    "sha256": "ccc0a594540115e4992f4925734868c4ecacfb0e604e86c47b11cdf41a6a56cc"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/@preact/signals-core@1.8.0/dist/signals-core.min.js",
+    "file": "deps/7.js",
+    "sha256": "15cfa413417b09bcdc1b54397f29fe6839d200c69c62807a817409dfb13a6d96"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/@preact/signals@2.0.0/dist/signals.min.js",
+    "file": "deps/8.js",
+    "sha256": "6b0be7987f119fd391ff56d8d50b81317f914fee062f05384878d938ccc737cc"
+  },
+  {
+    "url": "https://cdn.jsdelivr.net/npm/@tanstack/table-core@8.21.2/build/umd/index.production.js",
+    "file": "deps/9.js",
+    "sha256": "ae2685ed0b5209f062fbfb19564bcef6e715a088d808e892848f56507f174143"
+  }
+]
