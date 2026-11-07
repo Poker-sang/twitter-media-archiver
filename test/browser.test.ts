@@ -105,7 +105,7 @@ test('full collection stops on five preexisting videos without touching the sixt
         </script></body></html>` });
       });
       return context;
-    } }, { output: dir, filename: DEFAULT_PATTERN, stopAfter: 5, runtime: dir },
+    } }, { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 5, runtime: dir },
     { username: 'fixture', photos: false, videos: true }, await injection());
     assert.match(result, /连续5个已有/);
     assert.equal((await readdir(folder)).length, 5);
@@ -159,7 +159,7 @@ test('collect all pages before downloading oldest first; stop on failure and res
           </script></body></html>` });
         });
         return context;
-      } }, { output: dir, filename: DEFAULT_PATTERN, stopAfter: 5, runtime: dir },
+      } }, { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 5, runtime: dir },
       { username: 'fixture', photos: false, videos: true }, await injection(), async (_url, file) => {
         assert.equal(responses, 2, 'no download before the second page has been collected');
         assert.equal(fixtureContext.pages().length, 0, 'collection browser closes before downloading');
@@ -199,7 +199,7 @@ test('single media tab switches via photo filter and collects both selected cate
           </body></html>` });
       });
       return context;
-    } }, { output: dir, filename: DEFAULT_PATTERN, stopAfter: 5, runtime: dir },
+    } }, { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 5, runtime: dir },
     { username: 'fixture', photos: true, videos: true }, await injection(), async (_url, file) => { files.push(file); });
     assert.match(result, /photo:接口明确结束/);
     assert.ok(visited.includes('https://x.com/fixture/media?filter=photo'));

@@ -11,7 +11,7 @@ import { extractMedia, render, destination, type MediaType } from './media.js';
 import { snapshot, ExistingStreak } from './dedup.js';
 import { DownloadPlan, type Transfer } from './plan.js';
 import { browserOptions } from './browser.js';
-import { bounded, progress, detail, status, clearStatus, authorHeading } from './progress.js';
+import { bounded, progress, detail, status, clearStatus, authorHeading, outputHeading, duration } from './progress.js';
 
 export interface Batch { ids: string[]; terminal: boolean; error?: string; delay?: number; operation?: string }
 export function inspectTimeline(json: any): Batch {
@@ -66,7 +66,7 @@ async function navigate(page: Page, url: string) {
   }
 }
 
-export async function userRun(browser: Pick<Browser, 'newContext'>, config: UserRunConfig, user: User, init: string, transfer?: Transfer): Promise<string> {
+export async function userRun(browser: Pick<Browser, 'newContext'>, config: UserRunConfig, user: User, init: string, transfer?: Transfer, position?: { index: number; total: number }): Promise<string> {
   detail(`[${user.username}] 创建独立采集页面`);
   const context = await browser.newContext({ storageState: path.join(config.runtime, 'session.json'), viewport: { width: 1280, height: 900 } });
   // New context per user: upstream's temporary IndexedDB cannot contain another user's captures.
@@ -74,7 +74,7 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
   const page = await context.newPage();
   const folder = user.folder ?? `[${user.username}]`;
   const userRoot = path.dirname(destination(config.output, folder, '__probe__'));
-  authorHeading(user.username, userRoot);
+  authorHeading(user.username, userRoot, position);
   detail(`[${user.username}] 扫描已有文件：${userRoot}`);
   const existing = await snapshot(userRoot);
   detail(`[${user.username}] 已扫描 ${existing.size} 个文件`);
@@ -120,7 +120,7 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
       : [{ types: selectedTypes(user) }];
     const outcomes: string[] = [];
     const plan = new DownloadPlan();
-    progress('采集新内容 · 从新到旧');
+    if (!splitTabs) progress('采集新内容 · 从新到旧');
     for (const stream of streams) {
       const activeUrl = stream.url ?? page.url();
       if (page.url() !== activeUrl) {
@@ -128,16 +128,17 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
         await navigate(page, activeUrl);
       }
       if (stream.tab) progress(`采集${stream.tab === 'video' ? '视频' : '照片'} · 从新到旧`);
-      const streak = new ExistingStreak(existing, config.stopAfter);
+      const streak = new ExistingStreak(existing, config.stopAfterExisting);
       const observedTweets = new Set<string>();
       let retries = 0;
       let lastProgress = Date.now();
       let stop = false;
       let lastStatus = Date.now();
+      status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 0/${config.stopAfterExisting}`, true);
       while (!stop) {
         if (page.isClosed()) throw new Error('浏览器页面已关闭');
         if (Date.now() - lastStatus > 10000) {
-          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfter}`, true);
+          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfterExisting}`, true);
           lastStatus = Date.now();
         }
         if (/\/i\/flow\/(login|challenge)|\/account\/access/.test(page.url())) {
@@ -179,13 +180,13 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
               const state = streak.check(item.key, file);
               if (state === 'duplicate') continue;
               lastProgress = Date.now();
-              if (state === 'stop') { outcomes.push(`${stream.tab ?? 'media'}:连续${config.stopAfter}个已有`); stop = true; break; }
-              if (state === 'existing') { detail(`[${user.username}] 已有 (${streak.count}/${config.stopAfter}) ${path.basename(file)}`); continue; }
+              if (state === 'stop') { outcomes.push(`${stream.tab ?? 'media'}:连续${config.stopAfterExisting}个已有`); stop = true; break; }
+              if (state === 'existing') { detail(`[${user.username}] 已有 (${streak.count}/${config.stopAfterExisting}) ${path.basename(file)}`); continue; }
               plan.add({ item, file, publishedAt: new Date(tweet.legacy.created_at).getTime() });
             }
             if (stop) break;
           }
-          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfter}`, true);
+          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfterExisting}`, true);
           if (batch.terminal && !stop) { outcomes.push(`${stream.tab ?? 'media'}:接口明确结束`); stop = true; }
         }
         if (!stop && queue.length === 0) {
@@ -208,6 +209,7 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
 }
 
 export async function run(config: Config): Promise<boolean> {
+  const started = Date.now();
   const active = config.outputs.flatMap(group => group.users
     .filter(user => user.photos || user.videos)
     .map(user => ({ user, output: group.output })));
@@ -219,16 +221,20 @@ export async function run(config: Config): Promise<boolean> {
   const browser = await chromium.launch(browserOptions());
   detail('浏览器已启动');
   let ok = true;
+  let succeeded = 0;
+  let failed = 0;
   try {
     let currentOutput: string | undefined;
     for (const { user, output } of active) {
-      if (currentOutput !== output) { progress(`保存到 ${output}`, 'heading'); currentOutput = output; }
+      if (currentOutput !== output) { outputHeading(output); currentOutput = output; }
       let result: string;
-      try { result = await userRun(browser, { ...config, output }, user, init); }
-      catch (e) { ok = false; result = `失败: ${e}`; detail(String(e)); progress(`@${user.username} · ${e instanceof Error ? e.message.split('\n')[0] : '任务失败，请查看日志'}`, 'error'); }
+      try { result = await userRun(browser, { ...config, output }, user, init, undefined, { index: succeeded + failed + 1, total: active.length }); succeeded++; }
+      catch (e) { ok = false; failed++; result = `失败: ${e}`; detail(String(e)); progress(`@${user.username} · ${e instanceof Error ? e.message.split('\n')[0] : '任务失败，请查看日志'}`, 'error'); }
       detail(`[${user.username}] ${result}`);
       await appendFile(path.join(config.runtime, 'runs.jsonl'), JSON.stringify({ at: new Date().toISOString(), user: user.username, output, result }) + '\n');
     }
   } finally { await browser.close(); }
+  progress('本轮采集结束', 'heading');
+  progress(`完成 ${succeeded} 个用户${failed ? ` · 失败 ${failed} 个` : ''} · 耗时 ${duration(Date.now() - started)}`, failed ? 'warning' : 'success');
   return ok;
 }

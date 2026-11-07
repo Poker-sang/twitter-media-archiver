@@ -1,6 +1,6 @@
 import type { Item } from './media.js';
 import { download } from './download.js';
-import { bar, detail, status } from './progress.js';
+import { detail, downloadStatus } from './progress.js';
 
 export interface PlannedMedia { item: Item; file: string; publishedAt: number }
 export type Transfer = typeof download;
@@ -21,19 +21,23 @@ export class DownloadPlan {
     let completed = 0;
     for (const { item, file } of entries) {
       const label = `${completed + 1}/${entries.length} · ${item.macros.date} · ${item.type === 'photo' ? '照片' : '视频'}`;
-      status(`下载 ${bar(completed / entries.length)} ${completed}/${entries.length} · ${item.macros.date} · 连接中`);
+      downloadStatus({ completed, total: entries.length, connecting: true });
       detail(`目标文件：${file}`);
       try {
+        let previousBytes: number | undefined;
+        let previousTime = Date.now();
         await transfer(item.url, file, 4, (bytes, total) => {
-          const mb = (n: number) => (n / 1024 / 1024).toFixed(1);
+          const now = Date.now();
+          const speed = previousBytes !== undefined && bytes >= previousBytes && now > previousTime
+            ? (bytes - previousBytes) * 1000 / (now - previousTime) : undefined;
           const fraction = total ? Math.min(1, bytes / total) : 0;
-          const overall = (completed + fraction) / entries.length;
-          status(total ? `下载 ${bar(overall)} ${completed}/${entries.length} · 当前 ${Math.floor(fraction * 100)}% · ${mb(bytes)}/${mb(total)} MB`
-            : `下载 ${bar(overall)} ${completed}/${entries.length} · 当前 ${mb(bytes)} MB`);
+          downloadStatus({ completed, total: entries.length, fraction, bytes, size: total, speed });
+          previousBytes = bytes;
+          previousTime = now;
         });
         completed++;
         detail(`已保存 ${label}`);
-        status(`下载 ${bar(completed / entries.length)} ${completed}/${entries.length}`);
+        downloadStatus({ completed, total: entries.length });
       } catch (e) {
         detail(`下载失败 ${file}：${e}`);
         // Do not download newer items over a failed older item: otherwise a future

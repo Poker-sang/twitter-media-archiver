@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { loadConfig } from './config.js';
+import { DEFAULT_CONFIG_PATH, loadConfig } from './config.js';
 import { run } from './crawler.js';
 import { login } from './login.js';
 import { configureProgress, progress, detail, clearStatus } from './progress.js';
@@ -12,7 +12,7 @@ if (!['login', 'run', 'check'].includes(command ?? '') || (args.length && (args[
   process.exitCode = command ? 1 : 0;
 } else {
   try {
-    const config = await loadConfig(path.resolve(args[1] ?? 'config.yaml'));
+    const config = await loadConfig(path.resolve(args[1] ?? DEFAULT_CONFIG_PATH));
     if (command === 'check') console.log(JSON.stringify(config, null, 2));
     else {
       configureProgress(config.runtime);

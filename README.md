@@ -12,14 +12,16 @@ npm install
 npm run vendor:prepare
 # 没有安装 Edge 时，才需要：npm run browser:install
 
-npm start -- check --config C:\WorkSpace\twitter-media-archiver-runtime\config.yaml
-npm start -- login --config C:\WorkSpace\twitter-media-archiver-runtime\config.yaml
-npm start -- run --config C:\WorkSpace\twitter-media-archiver-runtime\config.yaml
+npm start -- check
+.\login.ps1
+.\run.ps1
 ```
 
 `login` 直接启动不带自动化/远程调试参数的普通独立浏览器。手动完成 X 登录后，先关闭该独立浏览器的全部窗口，再在终端按回车；程序随后短暂读取该配置并只保存 X 的登录状态。第三方账号登录不会在 Playwright 浏览器内进行。`run` 逐个处理用户。也可以编译后用 `node dist/cli.js run --config ...` 运行，不依赖 tsx。
 
-配置文件不会被编译进程序。登录凭据、独立浏览器配置和运行日志放在配置文件旁的 `runtime/`，不要上传或分享 session.json。当前源码目录不放实际用户配置。
+默认读取外部配置 `D:\WebCrawler\config.yaml`，CLI 和 PowerShell 启动脚本使用同一路径。可以通过 CLI 的 `--config 路径` 或启动脚本的 `-Config 路径` 指定其他配置。
+
+配置文件不会被编译进程序。登录凭据、独立浏览器配置和运行日志默认放在 `D:\WebCrawler\runtime\`（指定其他配置时放在该配置旁的 `runtime/`），不要上传或分享 session.json。当前源码目录不放实际用户配置。
 
 ## 配置
 
@@ -46,7 +48,7 @@ outputs:
 - `photos`：默认 false；`videos`：默认 true，含 animated_gif 视频。
 - 两项都为 false 时完全跳过，不启动该用户任务。
 - 可选顶层 `filename`：默认 `{screen_name}_{id}_{type}_{num}_{date}.{ext}`。
-- 可选顶层 `stopAfter`：默认 5，正整数。
+- 可选顶层 `stopAfterExisting`：连续遇到多少个本地已有媒体后停止采集，默认 5，正整数；遇到新媒体则重新计数。
 
 文件名直接展开原版基本宏：`screen_name`、`name`、`id`、`type`、`num`、`index`、`date`、`time`、`ext`。其中 num 从 1 开始，index 从 0 开始，保留推文中的原始媒体位置；不会把混合推文中的第 2 个视频重新编号为 1。date/time 与原版一样使用运行机器的本地时区。尚不支持原版的任意对象属性路径宏。
 
@@ -66,7 +68,7 @@ filename 必须保留 id 和 num/index，以免文件覆盖；目录穿越和 Wi
 
 ## 采集与恢复
 
-终端使用彩色阶段提示和原地更新的进度条：采集阶段显示动态指示条，下载阶段显示总进度、当前文件百分比和大小。每个文件完成不另起一行，只有阶段完成、重试或错误会保留提示。接口名、文件名和技术细节只写入配置文件旁的 `runtime/progress.log`。重定向输出时不输出动态进度；NO_COLOR 可关闭颜色。下载优先使用 HTTP_PROXY/HTTPS_PROXY 环境变量，否则自动读取 Windows 手动系统代理；PAC 自动代理暂需自行提供 HTTPS_PROXY。
+终端按保存目录、作者和阶段分层，显示作者序号及文件夹链接。采集阶段显示动态指示条；下载阶段用两行原地更新，分别显示加长的粗进度条、总进度，以及当前文件百分比、大小和传输速度。窄窗口自动缩短进度条，本轮结束后显示成功/失败用户数和耗时。每个文件完成不另起一行，只有阶段完成、重试或错误会保留提示。接口名、文件名和技术细节只写入配置文件旁的 `runtime/progress.log`。重定向输出时不输出动态进度；NO_COLOR 可关闭颜色。下载优先使用 HTTP_PROXY/HTTPS_PROXY 环境变量，否则自动读取 Windows 手动系统代理；PAC 自动代理暂需自行提供 HTTPS_PROXY。
 
 - 原版脚本和 @require 依赖在页面启动前注入；GM 接口适配器独立于原版源码。
 - 网络监听只识别媒体响应中的推文 ID、错误和结束标志；数据从原版解析后写入的临时浏览器 IndexedDB 读取。每个用户使用新浏览器上下文，关闭后不保留这份临时数据库。

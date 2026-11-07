@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Config = (Join-Path $PSScriptRoot '..\twitter-media-archiver-runtime\config.yaml')
+    [string]$Config = 'D:\WebCrawler\config.yaml'
 )
 
 $ErrorActionPreference = 'Stop'
