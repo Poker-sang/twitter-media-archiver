@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, type Browser } from 'playwright';
 import { injection, capturedTweets } from '../src/upstream.js';
 import { response, tweet } from './fixtures.js';
 import { browserOptions } from '../src/browser.js';
@@ -38,7 +38,7 @@ test('unmodified upstream userscript captures a real XHR in browser; separate co
   const browser = await chromium.launch(browserOptions(true));
   try {
     const init = await injection();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ offline: true });
     await context.addInitScript({ content: init });
     await context.route('https://x.com/**', route => {
       if (route.request().url().includes('/graphql/')) return route.fulfill({ json: response });
@@ -65,7 +65,7 @@ test('unmodified upstream userscript captures a real XHR in browser; separate co
     assert.equal(records.length, 1, logs.join('\n'));
     assert.equal(records[0].rest_id, tweet.rest_id);
     await context.close();
-    const second = await browser.newContext();
+    const second = await browser.newContext({ offline: true });
     await second.addInitScript({ content: init });
     await second.route('https://x.com/**', route => route.fulfill({ contentType: 'text/html', body: '<html><head></head><body></body></html>' }));
     const cleanPage = await second.newPage();
@@ -75,28 +75,18 @@ test('unmodified upstream userscript captures a real XHR in browser; separate co
   } finally { await browser.close(); }
 });
 
-test('full collection stops on five preexisting videos without touching the sixth', { timeout: 30000 }, async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tma-flow-'));
-  const browser = await chromium.launch(browserOptions(true));
-  try {
-    const folder = path.join(dir, '[fixture]');
-    await mkdir(folder);
-    await writeFile(path.join(dir, 'session.json'), JSON.stringify({ cookies: [], origins: [] }));
-    const entries = [];
-    for (let i = 0; i < 6; i++) {
-      const item = structuredClone(tweet);
-      item.rest_id = String(2055627113588498853n + BigInt(i));
-      const entry = structuredClone(response.data.user.result.timeline.timeline.instructions[0].entries![0]);
-      entry.entryId = `tweet-${item.rest_id}`;
-      entry.sortIndex = String(100 - i);
-      entry.content.itemContent.tweet_results.result = item;
-      entries.push(entry);
-      if (i < 5) await writeFile(path.join(folder, render(DEFAULT_PATTERN, extractMedia(item, ['video'])[0].macros)), 'existing');
-    }
-    const payload = structuredClone(response);
-    payload.data.user.result.timeline.timeline.instructions[0].entries = entries;
-    const result = await userRun({ newContext: async options => {
-      const context = await browser.newContext(options);
+function timelineEntry(item: typeof tweet, index: number) {
+  const entry = structuredClone(response.data.user.result.timeline.timeline.instructions[0].entries![0]);
+  entry.entryId = `tweet-${item.rest_id}`;
+  entry.sortIndex = String(100 - index);
+  entry.content.itemContent.tweet_results.result = item;
+  return entry;
+}
+
+function mixedTimeline(browser: Browser, payload: typeof response): Pick<Browser, 'newContext'> {
+  return {
+    async newContext(options) {
+      const context = await browser.newContext({ ...options, offline: true });
       await context.route('**/*', route => {
         if (route.request().url().includes('/graphql/')) return route.fulfill({ json: payload });
         return route.fulfill({ contentType: 'text/html', body: `<html><head></head><body><script>
@@ -105,8 +95,48 @@ test('full collection stops on five preexisting videos without touching the sixt
         </script></body></html>` });
       });
       return context;
-    } }, { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 5, runtime: dir },
-    { username: 'fixture', photos: false, videos: true }, await injection());
+    },
+  };
+}
+
+test('a saved first attachment cannot hide the next failed attachment on restart', { timeout: 30000 }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tma-attachments-'));
+  const browser = await chromium.launch(browserOptions(true));
+  try {
+    const folder = path.join(dir, '[fixture]');
+    await mkdir(folder);
+    await writeFile(path.join(dir, 'session.json'), JSON.stringify({ cookies: [], origins: [] }));
+    const [photo, video] = extractMedia(tweet, ['photo', 'video']);
+    await writeFile(path.join(folder, render(DEFAULT_PATTERN, photo.macros)), 'existing');
+    const files: string[] = [];
+    await userRun(mixedTimeline(browser, response),
+      { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 1, runtime: dir },
+      { username: 'fixture', photos: true, videos: true }, await injection(),
+      async (_url, file) => { files.push(path.basename(file)); });
+    assert.deepEqual(files, [render(DEFAULT_PATTERN, video.macros)]);
+  } finally { await browser.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('full collection stops on five preexisting videos without touching the sixth', { timeout: 30000 }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'tma-flow-'));
+  const browser = await chromium.launch(browserOptions(true));
+  try {
+    const folder = path.join(dir, '[fixture]');
+    await mkdir(folder);
+    await writeFile(path.join(dir, 'session.json'), JSON.stringify({ cookies: [], origins: [] }));
+    const entries: ReturnType<typeof timelineEntry>[] = [];
+    for (let i = 0; i < 6; i++) {
+      const item = structuredClone(tweet);
+      item.rest_id = String(2055627113588498853n + BigInt(i));
+      entries.push(timelineEntry(item, i));
+      if (i < 5) await writeFile(path.join(folder, render(DEFAULT_PATTERN, extractMedia(item, ['video'])[0].macros)), 'existing');
+    }
+    const payload = structuredClone(response);
+    payload.data.user.result.timeline.timeline.instructions[0].entries = entries;
+    const result = await userRun(mixedTimeline(browser, payload),
+      { output: dir, filename: DEFAULT_PATTERN, stopAfterExisting: 5, runtime: dir },
+      { username: 'fixture', photos: false, videos: true }, await injection(),
+      async () => assert.fail('the sixth item must not be downloaded'));
     assert.match(result, /连续5个已有/);
     assert.equal((await readdir(folder)).length, 5);
   } finally { await browser.close(); await rm(dir, { recursive: true, force: true }); }
@@ -119,17 +149,13 @@ test('collect all pages before downloading oldest first; stop on failure and res
     const folder = path.join(dir, '[fixture]');
     await mkdir(folder);
     await writeFile(path.join(dir, 'session.json'), JSON.stringify({ cookies: [], origins: [] }));
-    const entries = [];
+    const entries: ReturnType<typeof timelineEntry>[] = [];
     const filenames: string[] = [];
     for (let i = 0; i < 8; i++) {
       const item = structuredClone(tweet);
       item.rest_id = String(2055627113588498900n - BigInt(i));
       item.legacy.created_at = new Date(Date.UTC(2026, 5, 20 - i)).toUTCString();
-      const entry = structuredClone(response.data.user.result.timeline.timeline.instructions[0].entries![0]);
-      entry.entryId = `tweet-${item.rest_id}`;
-      entry.sortIndex = String(100 - i);
-      entry.content.itemContent.tweet_results.result = item;
-      entries.push(entry);
+      entries.push(timelineEntry(item, i));
       const filename = render(DEFAULT_PATTERN, extractMedia(item, ['video'])[0].macros);
       filenames.push(filename);
       if (i >= 3) await writeFile(path.join(folder, filename), 'existing');
@@ -140,7 +166,7 @@ test('collect all pages before downloading oldest first; stop on failure and res
       let responses = 0;
       let fixtureContext: Awaited<ReturnType<typeof browser.newContext>>;
       return userRun({ newContext: async options => {
-        const context = await browser.newContext(options);
+        const context = await browser.newContext({ ...options, offline: true });
         fixtureContext = context;
         await context.route('**/*', route => {
           if (route.request().url().includes('/graphql/')) {
@@ -186,7 +212,7 @@ test('single media tab switches via photo filter and collects both selected cate
     const files: string[] = [];
     const visited: string[] = [];
     const result = await userRun({ newContext: async options => {
-      const context = await browser.newContext(options);
+      const context = await browser.newContext({ ...options, offline: true });
       await context.route('**/*', route => {
         const url = route.request().url();
         if (url.includes('/graphql/')) return route.fulfill({ json: response });

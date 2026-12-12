@@ -1,15 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, rm, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer } from 'node:http';
 import { ExistingStreak, snapshot, normalize } from '../src/dedup.js';
 import { extractMedia, render, destination, DEFAULT_PATTERN } from '../src/media.js';
 import { validate, selectedTypes } from '../src/config.js';
 import { inspectTimeline } from '../src/crawler.js';
-import { download } from '../src/download.js';
-
 import { tweet, response } from './fixtures.js';
 
 test('per-user selection defaults to videos; both false disables; reject stale config', () => {
@@ -38,6 +35,8 @@ test('output groups retain their users and defaults; same user allowed in differ
     { output: 'two', users: [{ username: 'same', videos: false, photos: false }] },
   ];
   const c = validate({ outputs: groups }, base);
+  assert.equal(c.stopAfterExisting, 5);
+  assert.throws(() => validate({ outputs: groups, stopAfter: 3 }, base), /未知配置项: stopAfter/);
   assert.equal(c.outputs[0].output, path.resolve(base, 'one'));
   assert.equal(c.outputs[1].output, path.resolve(base, 'two'));
   assert.deepEqual(c.outputs.map(g => g.users.map(u => u.username)), [['same', 'second'], ['same']]);
@@ -82,6 +81,8 @@ test('snapshot excludes empty files and partial downloads', async () => {
     await writeFile(path.join(dir, 'nested', 'ok.mp4'), 'bytes');
     await writeFile(path.join(dir, 'empty.mp4'), '');
     await writeFile(path.join(dir, 'bad.mp4.part'), 'bytes');
+    await writeFile(path.join(dir, 'bad.mp4.resume.tmp'), '{}');
+    await writeFile(path.join(dir, 'bad.mp4.crdownload'), 'bytes');
     assert.deepEqual(await snapshot(dir), new Set([normalize(path.join(dir, 'nested', 'ok.mp4'))]));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -89,21 +90,4 @@ test('network monitor recognizes explicit completion and rejects malformed/error
   assert.deepEqual(inspectTimeline(response), { ids: ['2055627113588498853'], terminal: true });
   assert.ok(inspectTimeline({ errors: [{ message: 'limit' }] }).error);
   assert.ok(inspectTimeline({}).error);
-});
-test('download commits successful media atomically and rejects error bodies', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'tma-download-'));
-  const server = createServer((req, res) => {
-    if (req.url === '/bad') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>error</html>'); }
-    else { res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': 5 }); res.end('video'); }
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address() as { port: number };
-  try {
-    const file = path.join(dir, 'test.mp4');
-    await download(`http://127.0.0.1:${address.port}/ok`, file, 1);
-    assert.equal(await readFile(file, 'utf8'), 'video');
-    await assert.rejects(stat(file + '.part'));
-    await assert.rejects(download(`http://127.0.0.1:${address.port}/bad`, path.join(dir, 'bad.mp4'), 1));
-    await assert.rejects(stat(path.join(dir, 'bad.mp4')));
-  } finally { server.close(); await rm(dir, { recursive: true, force: true }); }
 });

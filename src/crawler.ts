@@ -4,14 +4,13 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-import type { Config, User, UserRunConfig } from './config.js';
-import { selectedTypes } from './config.js';
+import { selectedTypes, type Config, type User, type UserRunConfig } from './config.js';
 import { injection, capturedTweets } from './upstream.js';
 import { extractMedia, render, destination, type MediaType } from './media.js';
 import { snapshot, ExistingStreak } from './dedup.js';
 import { DownloadPlan, type Transfer } from './plan.js';
 import { browserOptions } from './browser.js';
-import { bounded, progress, detail, status, clearStatus, authorHeading, outputHeading, duration } from './progress.js';
+import { bounded, progress, detail, collectionStatus, clearStatus, authorHeading, outputHeading, duration } from './progress.js';
 
 export interface Batch { ids: string[]; terminal: boolean; error?: string; delay?: number; operation?: string }
 export function inspectTimeline(json: any): Batch {
@@ -44,6 +43,7 @@ export function inspectTimeline(json: any): Batch {
 }
 
 async function waitCaptured(page: Page, ids: string[]): Promise<any[]> {
+  if (!ids.length) return [];
   const deadline = Date.now() + 15000;
   do {
     const tweets = await bounded(capturedTweets(page), 10000, '读取捕获数据');
@@ -66,39 +66,48 @@ async function navigate(page: Page, url: string) {
   }
 }
 
-export async function userRun(browser: Pick<Browser, 'newContext'>, config: UserRunConfig, user: User, init: string, transfer?: Transfer, position?: { index: number; total: number }): Promise<string> {
-  detail(`[${user.username}] 创建独立采集页面`);
-  const context = await browser.newContext({ storageState: path.join(config.runtime, 'session.json'), viewport: { width: 1280, height: 900 } });
-  // New context per user: upstream's temporary IndexedDB cannot contain another user's captures.
-  await context.addInitScript({ content: init });
-  const page = await context.newPage();
+export async function userRun(
+  browser: Pick<Browser, 'newContext'>, config: UserRunConfig, user: User, init: string,
+  transfer?: Transfer, position?: { index: number; total: number },
+): Promise<string> {
   const folder = user.folder ?? `[${user.username}]`;
   const userRoot = path.dirname(destination(config.output, folder, '__probe__'));
   authorHeading(user.username, userRoot, position);
   detail(`[${user.username}] 扫描已有文件：${userRoot}`);
   const existing = await snapshot(userRoot);
   detail(`[${user.username}] 已扫描 ${existing.size} 个文件`);
+  const plan = new DownloadPlan();
+  const outcomes: string[] = [];
   const queue: Batch[] = [];
   let pending = Promise.resolve();
   let accepting = true;
   const mediaResponse = /\/graphql\/[^/]+\/(UserMedia|UserPhotoTimeline|UserVideoTimeline)(?:\?|$)/;
-  page.on('response', response => {
-    if (!accepting || !mediaResponse.test(response.url())) return;
-    pending = pending.then(async () => {
-      const status = response.status();
-      const operation = new URL(response.url()).pathname.split('/').at(-1);
-      detail(`[${user.username}] 收到 ${operation}，HTTP ${status}`);
-      if (status === 429) {
-        const header = response.headers()['retry-after'];
-        const seconds = header ? (/^\d+$/.test(header) ? Number(header) : Math.max(0, (Date.parse(header) - Date.now()) / 1000)) : 60;
-        queue.push({ ids: [], terminal: false, operation, error: '限流', delay: Number.isFinite(seconds) ? seconds : 60 }); return;
-      }
-      if (status !== 200) { queue.push({ ids: [], terminal: false, operation, error: `媒体接口 HTTP ${status}` }); return; }
-      queue.push({ ...inspectTimeline(await bounded(response.json(), 15000, '读取媒体响应')), operation });
-    }).catch(e => { queue.push({ ids: [], terminal: false, error: String(e) }); });
-  });
+  detail(`[${user.username}] 创建独立采集页面`);
+  // Each user's captures live only in this context, never during downloads.
+  const context = await browser.newContext({ storageState: path.join(config.runtime, 'session.json'), viewport: { width: 1280, height: 900 } });
   try {
-    await navigate(page, `https://x.com/${user.username}/media`);
+    await context.addInitScript({ content: init });
+    const page = await context.newPage();
+    page.on('response', response => {
+      if (!accepting) return;
+      const operation = mediaResponse.exec(response.url())?.[1];
+      if (!operation) return;
+      pending = pending.then(async () => {
+        const status = response.status();
+        detail(`[${user.username}] 收到 ${operation}，HTTP ${status}`);
+        if (status === 429) {
+          const header = response.headers()['retry-after'];
+          const seconds = header ? (/^\d+$/.test(header) ? Number(header) : Math.max(0, (Date.parse(header) - Date.now()) / 1000)) : 60;
+          queue.push({ ids: [], terminal: false, operation, error: '限流', delay: Number.isFinite(seconds) ? seconds : 60 });
+        } else if (status !== 200) {
+          queue.push({ ids: [], terminal: false, operation, error: `媒体接口 HTTP ${status}` });
+        } else {
+          queue.push({ ...inspectTimeline(await bounded(response.json(), 15000, '读取媒体响应')), operation });
+        }
+      }).catch(e => { queue.push({ ids: [], terminal: false, operation, error: String(e) }); });
+    });
+    const mediaUrl = `https://x.com/${user.username}/media`;
+    await navigate(page, mediaUrl);
     detail(`[${user.username}] 页面已打开，等待采集脚本就绪`);
     await page.locator('#twe-root').waitFor({ state: 'attached', timeout: 30000 });
     await sleep(3000);
@@ -113,16 +122,16 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
     const splitTabs = hasVideoTab || hasPhotoTab || queue.some(batch =>
       batch.operation === 'UserVideoTimeline' || batch.operation === 'UserPhotoTimeline');
     detail(`[${user.username}] 媒体标签：视频=${hasVideoTab}，照片=${hasPhotoTab}`);
-    const mediaUrl = `https://x.com/${user.username}/media`;
-    const streams: { tab?: 'video' | 'photo'; url?: string; types: MediaType[] }[] = splitTabs
-      ? [...(user.videos ? [{ tab: 'video' as const, url: mediaUrl, types: ['video', 'animated_gif'] as MediaType[] }] : []),
-        ...(user.photos ? [{ tab: 'photo' as const, url: mediaUrl + '?filter=photo', types: ['photo'] as MediaType[] }] : [])]
-      : [{ types: selectedTypes(user) }];
-    const outcomes: string[] = [];
-    const plan = new DownloadPlan();
-    if (!splitTabs) progress('采集新内容 · 从新到旧');
+    const streams: { tab?: 'video' | 'photo'; url: string; types: MediaType[] }[] = [];
+    if (splitTabs) {
+      if (user.videos) streams.push({ tab: 'video', url: mediaUrl, types: ['video', 'animated_gif'] });
+      if (user.photos) streams.push({ tab: 'photo', url: mediaUrl + '?filter=photo', types: ['photo'] });
+    } else {
+      streams.push({ url: page.url(), types: selectedTypes(user) });
+      progress('采集新内容 · 从新到旧');
+    }
     for (const stream of streams) {
-      const activeUrl = stream.url ?? page.url();
+      const activeUrl = stream.url;
       if (page.url() !== activeUrl) {
         await pending; queue.length = 0;
         await navigate(page, activeUrl);
@@ -133,14 +142,14 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
       let retries = 0;
       let lastProgress = Date.now();
       let stop = false;
-      let lastStatus = Date.now();
-      status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 0/${config.stopAfterExisting}`, true);
+      let lastStatus = 0;
+      const showStatus = () => {
+        collectionStatus(plan.size, streak.count, config.stopAfterExisting);
+        lastStatus = Date.now();
+      };
       while (!stop) {
         if (page.isClosed()) throw new Error('浏览器页面已关闭');
-        if (Date.now() - lastStatus > 10000) {
-          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfterExisting}`, true);
-          lastStatus = Date.now();
-        }
+        if (Date.now() - lastStatus > 10000) showStatus();
         if (/\/i\/flow\/(login|challenge)|\/account\/access/.test(page.url())) {
           const rl = createInterface({ input: stdin, output: stdout });
           try { await rl.question('登录或验证需要处理。请在浏览器完成后按回车继续。'); }
@@ -153,19 +162,7 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
         const batch = queue.shift();
         if (batch?.operation && stream.tab &&
             batch.operation !== (stream.tab === 'video' ? 'UserVideoTimeline' : 'UserPhotoTimeline')) continue;
-        if (batch?.error || (!batch && Date.now() - lastProgress > 60000)) {
-          if (batch?.error?.startsWith('用户不可访问')) throw new Error(batch.error);
-          if (++retries > 3) throw new Error(batch?.error ?? '没有新媒体响应，重试耗尽；不能确认已抓完');
-          const seconds = Math.max(batch?.delay ?? 0, [10, 30, 90][retries - 1]);
-          detail(`[${user.username}] ${batch?.error ?? '无进展'}`);
-          progress(`暂未获取到新内容，${seconds} 秒后重试（${retries}/3）`, 'warning');
-          await sleep(seconds * 1000);
-          await pending; queue.length = 0;
-          await navigate(page, activeUrl);
-          lastProgress = Date.now();
-          continue;
-        }
-        if (batch) {
+        if (batch && !batch.error) {
           detail(`[${user.username}] 处理 ${batch.ids.length} 条推文`);
           const tweets = await waitCaptured(page, batch.ids);
           for (const tweet of tweets) {
@@ -175,7 +172,9 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
               observedTweets.add(tweet.rest_id);
               lastProgress = Date.now();
             }
-            for (const item of extractMedia(tweet, stream.types)) {
+            // DownloadPlan saves siblings in ascending order. Scan in reverse so a
+            // saved earlier attachment cannot hide a failed later one on restart.
+            for (const item of extractMedia(tweet, stream.types).reverse()) {
               const file = destination(config.output, folder, render(config.filename, item.macros));
               const state = streak.check(item.key, file);
               if (state === 'duplicate') continue;
@@ -186,26 +185,41 @@ export async function userRun(browser: Pick<Browser, 'newContext'>, config: User
             }
             if (stop) break;
           }
-          status(`采集中 · 待下载 ${plan.size} 个 · 连续已有 ${streak.count}/${config.stopAfterExisting}`, true);
+          showStatus();
           if (batch.terminal && !stop) { outcomes.push(`${stream.tab ?? 'media'}:接口明确结束`); stop = true; }
         }
-        if (!stop && queue.length === 0) {
+        if (stop) break;
+        // A replayed or empty response is not progress, even if every scroll gets one.
+        if (batch?.error || (!queue.length && Date.now() - lastProgress > 60000)) {
+          if (batch?.error?.startsWith('用户不可访问')) throw new Error(batch.error);
+          if (++retries > 3) throw new Error(batch?.error ?? '没有新媒体响应，重试耗尽；不能确认已抓完');
+          const seconds = Math.max(batch?.delay ?? 0, [10, 30, 90][retries - 1]);
+          detail(`[${user.username}] ${batch?.error ?? '无进展'}`);
+          progress(`暂未获取到新内容，${seconds} 秒后重试（${retries}/3）`, 'warning');
+          await sleep(seconds * 1000);
+          await pending; queue.length = 0;
+          await navigate(page, activeUrl);
+          lastProgress = Date.now();
+        } else if (!queue.length) {
           await page.mouse.move(640, 650);
           await page.mouse.wheel(0, 900);
           await sleep(2500);
         }
       }
     }
+  } finally {
     accepting = false;
+    clearStatus();
     await pending;
     await context.close();
-    detail(`采集结束：${outcomes.join(', ')}`);
-    if (!plan.size) { progress('没有新内容，无需下载', 'success'); return outcomes.join(', '); }
-    progress(`采集完成 · 共 ${plan.size} 个，开始从旧到新下载`, 'success');
-    const completed = await plan.execute(transfer);
-    progress(`@${user.username} · 全部完成，共保存 ${completed} 个`, 'success');
-    return `${outcomes.join(', ')}；已保存 ${completed} 个`;
-  } finally { accepting = false; clearStatus(); await pending; await context.close(); }
+  }
+  const summary = outcomes.join(', ');
+  detail(`采集结束：${summary}`);
+  if (!plan.size) { progress('没有新内容，无需下载', 'success'); return summary; }
+  progress(`采集完成 · 共 ${plan.size} 个，开始从旧到新下载`, 'success');
+  const completed = await plan.execute(transfer);
+  progress(`@${user.username} · 全部完成，共保存 ${completed} 个`, 'success');
+  return `${summary}；已保存 ${completed} 个`;
 }
 
 export async function run(config: Config): Promise<boolean> {
@@ -220,21 +234,24 @@ export async function run(config: Config): Promise<boolean> {
   progress(`准备采集 ${active.length} 个用户`);
   const browser = await chromium.launch(browserOptions());
   detail('浏览器已启动');
-  let ok = true;
-  let succeeded = 0;
   let failed = 0;
   try {
     let currentOutput: string | undefined;
-    for (const { user, output } of active) {
+    for (const [index, { user, output }] of active.entries()) {
       if (currentOutput !== output) { outputHeading(output); currentOutput = output; }
       let result: string;
-      try { result = await userRun(browser, { ...config, output }, user, init, undefined, { index: succeeded + failed + 1, total: active.length }); succeeded++; }
-      catch (e) { ok = false; failed++; result = `失败: ${e}`; detail(String(e)); progress(`@${user.username} · ${e instanceof Error ? e.message.split('\n')[0] : '任务失败，请查看日志'}`, 'error'); }
+      try {
+        result = await userRun(browser, { ...config, output }, user, init, undefined, { index: index + 1, total: active.length });
+      } catch (e) {
+        failed++;
+        result = `失败: ${e}`;
+        progress(`@${user.username} · ${e instanceof Error ? e.message.split('\n')[0] : '任务失败，请查看日志'}`, 'error');
+      }
       detail(`[${user.username}] ${result}`);
       await appendFile(path.join(config.runtime, 'runs.jsonl'), JSON.stringify({ at: new Date().toISOString(), user: user.username, output, result }) + '\n');
     }
   } finally { await browser.close(); }
   progress('本轮采集结束', 'heading');
-  progress(`完成 ${succeeded} 个用户${failed ? ` · 失败 ${failed} 个` : ''} · 耗时 ${duration(Date.now() - started)}`, failed ? 'warning' : 'success');
-  return ok;
+  progress(`完成 ${active.length - failed} 个用户${failed ? ` · 失败 ${failed} 个` : ''} · 耗时 ${duration(Date.now() - started)}`, failed ? 'warning' : 'success');
+  return failed === 0;
 }

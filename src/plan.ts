@@ -26,12 +26,11 @@ export class DownloadPlan {
       try {
         let previousBytes: number | undefined;
         let previousTime = Date.now();
-        await transfer(item.url, file, 4, (bytes, total) => {
+        await transfer(item.url, file, undefined, (bytes, size) => {
           const now = Date.now();
           const speed = previousBytes !== undefined && bytes >= previousBytes && now > previousTime
             ? (bytes - previousBytes) * 1000 / (now - previousTime) : undefined;
-          const fraction = total ? Math.min(1, bytes / total) : 0;
-          downloadStatus({ completed, total: entries.length, fraction, bytes, size: total, speed });
+          downloadStatus({ completed, total: entries.length, bytes, size, speed });
           previousBytes = bytes;
           previousTime = now;
         });

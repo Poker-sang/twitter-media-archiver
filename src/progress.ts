@@ -73,39 +73,44 @@ export function authorHeading(username: string, folder: string, position?: { ind
   writeLog(`@${username} · 文件夹：${folder}`);
 }
 export function detail(message: string) { writeLog(message); }
-export function bar(fraction: number, width = Math.max(8, Math.min(48, columns() - 30))): string {
+function bar(fraction: number): string {
+  const width = Math.max(8, Math.min(48, columns() - 30));
   const value = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
   const filled = Math.round(value * width);
   return accent('█'.repeat(filled)) + muted('░'.repeat(width - filled));
 }
-export function status(message: string, indeterminate = false) {
-  writeLog(message);
-  clearInterval(animation);
-  animation = undefined;
+export function collectionStatus(queued: number, existing: number, limit: number) {
+  const message = `待下载 ${queued} 个 · 连续已有 ${existing}/${limit}`;
+  writeLog(`采集中 · ${message}`);
+  clearStatus();
   if (!interactive()) return;
   let frame = 0;
   const draw = () => {
     const width = Math.max(8, Math.min(48, columns() - 12));
     const offset = frame % (width - 4);
-    drawStatus(indeterminate ? [
-      '    ' + accent('采集') + '  ' + message.replace(/^采集中\s*·\s*/, ''),
+    drawStatus([
+      '    ' + accent('采集') + '  ' + message,
       '    ' + muted('░'.repeat(offset)) + accent('█████') + muted('░'.repeat(width - 5 - offset)),
-    ] : ['    ' + message]);
+    ]);
     frame++;
   };
   draw();
-  if (indeterminate) { animation = setInterval(draw, 120); animation.unref(); }
+  animation = setInterval(draw, 120).unref();
 }
-export interface DownloadDisplay { completed: number; total: number; fraction?: number; bytes?: number; size?: number; speed?: number; connecting?: boolean }
+interface DownloadDisplay { completed: number; total: number; bytes?: number; size?: number; speed?: number; connecting?: boolean }
 export function downloadStatus(state: DownloadDisplay) {
-  const fraction = Math.max(0, Math.min(1, state.fraction ?? 0));
+  const fraction = state.size ? Math.min(1, (state.bytes ?? 0) / state.size) : 0;
   const overall = (state.completed + fraction) / Math.max(1, state.total);
-  const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
-  const current = state.connecting ? '正在连接…' : state.bytes === undefined ? '文件已保存' :
-    `${state.size ? `${Math.floor(fraction * 100)}%  ·  ${mb(state.bytes)} / ${mb(state.size)} MB` : `${mb(state.bytes)} MB`} ${state.speed !== undefined ? ` ·  ${mb(state.speed)} MB/s` : ''}`;
+  let current = state.connecting ? '正在连接…' : '文件已保存';
+  if (state.bytes !== undefined) {
+    const mb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
+    current = state.size
+      ? `${Math.floor(fraction * 100)}%  ·  ${mb(state.bytes)} / ${mb(state.size)} MB`
+      : `${mb(state.bytes)} MB`;
+    if (state.speed !== undefined) current += `  ·  ${mb(state.speed)} MB/s`;
+  }
   writeLog(`下载 ${state.completed}/${state.total} · ${current}`);
-  clearInterval(animation);
-  animation = undefined;
+  clearStatus();
   if (!interactive()) return;
   drawStatus([
     '    ' + bar(overall) + '  ' + color(`${Math.floor(overall * 100)}%`.padStart(4), '1;36') + '  ' + muted(`${state.completed} / ${state.total}`),
