@@ -115,3 +115,11 @@ npm test
 - 安装后使用模拟页面测试兼容性；失败自动恢复旧版，成功也保留 vendor-backups 中的旧版。
 - 语法和模拟测试不能保证 X 实时接口兼容；上游新增依赖来源或结构不兼容时需要进一步适配。
 - 不会修改用户 YAML、登录状态和媒体目录，也不会自动升级 npm 包或浏览器。
+
+## 许可证
+
+Copyright (c) 2026 Poker-sang
+
+本项目的原创代码采用 [GNU 通用公共许可证第 3 版](LICENSE)（仅限第 3 版，`GPL-3.0-only`）。
+
+[Twitter Web Exporter](vendor/LICENSE.twitter-web-exporter) 及其衍生部分保留原作者的 MIT 许可证声明。其他第三方组件各自遵循其原有许可证。
